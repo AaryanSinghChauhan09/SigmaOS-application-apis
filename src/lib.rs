@@ -1,240 +1,225 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-application-apis: application apis component model.
+//! SigmaOS-application-apis — freedesktop D-Bus API inventory.
 //!
-//! Real implementation: apiss, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses D-Bus introspection XML (/usr/share/dbus-1/interfaces),
+//! .service activation files, and reports interface/method/
+//! signal coverage.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Apis {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// An introspected D-Bus interface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DBusInterface {
+    pub name: String, // org.freedesktop.X
+    pub node: String, // /org/freedesktop/X
+    pub methods: Vec<String>,
+    pub signals: Vec<String>,
+    pub properties: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum ApplicationApisError {
-    EmptyApisName,
-    DuplicateApis(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ApplicationApisError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyApisName => write!(f, "apis name must not be empty"),
-            Self::DuplicateApis(id) => write!(f, "duplicate apis {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Extract names from <tag name="X">...</tag> or self-closing <tag name="X"/>.
+fn tag_text<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut rest = xml;
+    while let Some(i) = rest.find(&open) {
+        let after = &rest[i..];
+        let Some(gt_rel) = after.find('>') else { break };
+        let gt = i + gt_rel;
+        let tag_inner = &rest[i..gt];
+        if tag_inner.trim_end().ends_with('/') {
+            // self-closing: <method name="Do"/>
+            if let Some(n) = first_attr(tag_inner) {
+                out.push(n);
+            }
+            rest = &rest[gt + 1..];
+            continue;
         }
-    }
-}
-
-impl std::error::Error for ApplicationApisError {}
-
-pub struct ApplicationApis {
-    pub name: String,
-    apiss: BTreeMap<String, Apis>,
-    events: BTreeMap<String, Event>,
-}
-
-impl ApplicationApis {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            apiss: BTreeMap::new(),
-            events: BTreeMap::new(),
+        // paired tag — name attr is on the open tag
+        if let Some(n) = first_attr(tag_inner) {
+            out.push(n);
         }
-    }
-
-    pub fn add_apis(&mut self, item: Apis) -> Result<(), ApplicationApisError> {
-        if item.name.trim().is_empty() {
-            return Err(ApplicationApisError::EmptyApisName);
-        }
-        let id = item.id.clone();
-        if self.apiss.contains_key(&id) {
-            return Err(ApplicationApisError::DuplicateApis(id.clone()));
-        }
-        self.apiss.insert(id, item);
-        Ok(())
-    }
-
-    pub fn apis_count(&self) -> usize {
-        self.apiss.len()
-    }
-
-    pub fn get_apis(&self, id: &str) -> Option<&Apis> {
-        self.apiss.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ApplicationApisError> {
-        if event.subject.trim().is_empty() {
-            return Err(ApplicationApisError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn apiss(&self) -> impl Iterator<Item = &Apis> {
-        self.apiss.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.apiss.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ApplicationApisError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ApplicationApisError::Io(e)),
+        let inner_start = gt + 1;
+        let Some(end_rel) = rest[inner_start..].find(&close) else {
+            break;
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ApplicationApisError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_apis(Apis {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        rest = &rest[inner_start + end_rel + close.len()..];
+    }
+    out
+}
+
+/// Pull the first `name="..."` attribute value out of a tag fragment.
+fn first_attr<'a>(tag: &'a str) -> Option<&'a str> {
+    let marker = "name=\"";
+    let i = tag.find(marker)? + marker.len();
+    let j = tag[i..].find('"')? + i;
+    Some(tag[i..j].trim())
+}
+
+/// Parse an introspection XML doc.
+pub fn parse_introspection(xml: &str) -> Option<DBusInterface> {
+    // interface name from <interface name="...">
+    let name = {
+        let marker = "<interface name=\"";
+        let i = xml.find(marker)? + marker.len();
+        let j = xml[i..].find('"')? + i;
+        xml[i..j].to_string()
+    };
+    let node = {
+        let marker = "<node name=\"";
+        xml.find(marker)
+            .and_then(|i| {
+                let s = i + marker.len();
+                xml[s..].find('"').map(|e| xml[s..s + e].to_string())
+            })
+            .unwrap_or_else(|| format!("/{name}"))
+    };
+    let methods = tag_text(xml, "method")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let signals = tag_text(xml, "signal")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let properties = tag_text(xml, "property")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    Some(DBusInterface {
+        name,
+        node,
+        methods,
+        signals,
+        properties,
+    })
+}
+
+/// Scan an interfaces dir for .xml files.
+pub fn scan_interfaces(dir: &Path) -> Vec<DBusInterface> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map(|x| x == "xml").unwrap_or(false) {
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                if let Some(mut i) = parse_introspection(&t) {
+                    i.name = e
+                        .file_name()
+                        .to_string_lossy()
+                        .trim_end_matches(".xml")
+                        .to_string();
+                    out.push(i);
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// A D-Bus service activation entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Service {
+    pub name: String,
+    pub exec: String,
+    pub systemd_unit: Option<String>,
+}
+
+/// Parse a .service file ([D-BUS Service] Name=/Exec=/SystemdService=).
+pub fn parse_service(text: &str) -> Option<Service> {
+    let mut name = None;
+    let mut exec = None;
+    let mut unit = None;
+    for l in text.lines() {
+        let l = l.trim();
+        if let Some(v) = l.strip_prefix("Name=") {
+            name = Some(v.trim().to_string());
+        } else if let Some(v) = l.strip_prefix("Exec=") {
+            exec = Some(v.trim().to_string());
+        } else if let Some(v) = l.strip_prefix("SystemdService=") {
+            unit = Some(v.trim().to_string());
+        }
+    }
+    Some(Service {
+        name: name?,
+        exec: exec.unwrap_or_default(),
+        systemd_unit: unit,
+    })
+}
+
+/// Scan a services dir for .service files.
+pub fn scan_services(dir: &Path) -> Vec<Service> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map(|x| x == "service").unwrap_or(false) {
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                if let Some(s) = parse_service(&t) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Coverage summary.
+pub fn summarize(ifaces: &[DBusInterface], svcs: &[Service]) -> (usize, usize, usize) {
+    let methods: usize = ifaces.iter().map(|i| i.methods.len()).sum();
+    let signals: usize = ifaces.iter().map(|i| i.signals.len()).sum();
+    (ifaces.len(), methods + signals, svcs.len())
+}
+
+/// Interfaces with no methods (signal/property-only).
+pub fn passive(ifaces: &[DBusInterface]) -> Vec<&DBusInterface> {
+    ifaces.iter().filter(|i| i.methods.is_empty()).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    fn sample_apis(id: &str, name: &str) -> Apis {
-        Apis {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_iface() {
+        let x = "<node name=\"/org/freedesktop/Example\">\n<interface name=\"org.freedesktop.Example\">\n<method name=\"Do\"/>\n<signal name=\"Changed\"/>\n<property name=\"State\" type=\"s\" access=\"read\"/>\n</interface>\n</node>";
+        let i = parse_introspection(x).unwrap();
+        assert_eq!(i.name, "org.freedesktop.Example");
+        assert_eq!(i.methods, vec!["Do"]);
+        assert_eq!(i.signals, vec!["Changed"]);
+        assert_eq!(i.properties, vec!["State"]);
     }
 
     #[test]
-    fn test_create() {
-        let m = ApplicationApis::new("ApplicationApis");
-        assert_eq!(m.name, "ApplicationApis");
-        assert_eq!(m.apis_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn parse_svc() {
+        let s = parse_service(
+            "[D-BUS Service]\nName=org.foo.Bar\nExec=/usr/bin/bar\nSystemdService=bar.service\n",
+        )
+        .unwrap();
+        assert_eq!(s.name, "org.foo.Bar");
+        assert_eq!(s.systemd_unit.as_deref(), Some("bar.service"));
     }
 
     #[test]
-    fn test_add_apis() {
-        let mut m = ApplicationApis::new("ApplicationApis");
-        m.add_apis(sample_apis("a1", "Alpha")).unwrap();
-        assert_eq!(m.apis_count(), 1);
-        assert!(m.get_apis("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ApplicationApis::new("ApplicationApis");
-        assert!(m.add_apis(sample_apis("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ApplicationApis::new("ApplicationApis");
-        m.add_apis(sample_apis("x", "One")).unwrap();
-        assert!(m.add_apis(sample_apis("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ApplicationApis::new("ApplicationApis");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn scan_fixture() {
+        let d = std::env::temp_dir().join(format!("dbus-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join("org.test.Iface.xml"),
+            "<interface name=\"x\"><method name=\"M\"/></interface>",
+        )
+        .unwrap();
+        let v = scan_interfaces(&d);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].methods, vec!["M"]);
+        let _ = fs::remove_dir_all(&d);
     }
 }
