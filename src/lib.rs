@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-application-apis — freedesktop D-Bus API inventory.
 //!
 //! Parses D-Bus introspection XML (/usr/share/dbus-1/interfaces),
