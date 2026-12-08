@@ -49,7 +49,7 @@ fn tag_text<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
 }
 
 /// Pull the first `name="..."` attribute value out of a tag fragment.
-fn first_attr<'a>(tag: &'a str) -> Option<&'a str> {
+fn first_attr(tag: &str) -> Option<&str> {
     let marker = "name=\"";
     let i = tag.find(marker)? + marker.len();
     let j = tag[i..].find('"')? + i;
