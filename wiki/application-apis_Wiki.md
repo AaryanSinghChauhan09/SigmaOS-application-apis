@@ -1,6 +1,6 @@
 # SigmaOS-application-apis Component Wiki
 
-Application APIs component for SigmaOS
+freedesktop D-Bus API inventory
 
 ## Overview
 
