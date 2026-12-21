@@ -3,7 +3,7 @@ name = "SigmaOS-application-apis"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Application APIs component for SigmaOS"
+description = "freedesktop D-Bus API inventory"
 upstream = []
 
 [contract]
