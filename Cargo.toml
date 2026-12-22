@@ -3,7 +3,7 @@ name = "SigmaOS-application-apis"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS application-apis component"
+description = "freedesktop D-Bus API inventory"
 
 [lib]
 name = "application_apis"
