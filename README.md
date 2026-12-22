@@ -1,6 +1,6 @@
 # SigmaOS-application-apis
 
-- **Description:** Application APIs component for SigmaOS
+- **Description:** freedesktop D-Bus API inventory
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~251 non-empty LOC
 - **Tests:** `tests/` present
