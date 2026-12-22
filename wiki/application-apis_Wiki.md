@@ -6,7 +6,7 @@ freedesktop D-Bus API inventory
 
 SigmaOS-application-apis is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** beta
 
-**Provides:** `component`
+**Provides:** `SigmaOS-application-apis`, `sigmaos-application-apis`
 
 **Depends on:** `SigmaOS-system`
 
